@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Job Portal</title>
+<style>body{font:16px/1.5 system-ui;max-width:640px;margin:2rem auto;padding:0 1rem;color:#14213d}
+input,select,button,textarea{font:inherit;padding:.4rem;margin:.2rem 0}button{cursor:pointer}
+li{border-bottom:1px solid #ccd;padding:.6rem 0;list-style:none}ul{padding:0}#msg{color:#a4161a}
+.employer,.candidate{display:none}</style></head><body>
+<h1>Job Portal</h1><p id="msg" role="status"></p>
+<p><input id="name" placeholder="Name (to register)"> <input id="email" placeholder="Email"> <input id="password" type="password" placeholder="Password (8+)">
+<select id="role"><option>CANDIDATE</option><option>EMPLOYER</option></select>
+<button onclick="run(register)">Register</button> <button onclick="run(login)">Log in</button></p>
+<div class="employer"><h2>Post a job</h2><input id="title" placeholder="Title"> <input id="location" placeholder="Location">
+<textarea id="description" placeholder="Description"></textarea><button onclick="run(post)">Post job</button></div>
+<div class="candidate"><button onclick="run(mine)">My applications</button></div>
+<h2>Jobs</h2><input id="q" placeholder="Title or location"> <button onclick="page=0;run(load)">Search</button>
+<ul id="jobs"></ul><button id="prev" onclick="page--;run(load)">Previous</button> <span id="pageNo"></span> <button id="next" onclick="page++;run(load)">Next</button><ul id="apps"></ul>
+<script>
+const el=id=>document.getElementById(id); let auth, role, page=0;
+async function api(path,method='GET',body){
+  const headers={'Content-Type':'application/json'}; if(auth) headers.Authorization='Bearer '+auth;
+  const r=await fetch('/api'+path,{method,headers,body:body&&JSON.stringify(body)});
+  const d=await r.json().catch(()=>null);
+  if(!r.ok) throw new Error(d?.error||'Request failed');
+  return d;
+}
+const run=async f=>{el('msg').textContent='';try{await f()}catch(e){el('msg').textContent=e.message}};
+const fields=(...k)=>Object.fromEntries(k.map(i=>[i,el(i).value]));
+async function register(){await api('/register','POST',fields('name','email','password','role'));el('msg').textContent='Registered. Now log in.'}
+async function login(){
+  const s=await api('/login','POST',fields('email','password'));
+  auth=s.token; role=s.role; el('msg').textContent='Logged in as '+s.name;
+  for(const r of ['EMPLOYER','CANDIDATE']) document.querySelector('.'+r.toLowerCase()).style.display=r===role?'block':'none';
+  await load();
+}
+function item(text,label,action){
+  const li=document.createElement('li'); li.textContent=text+' ';
+  if(label){const b=document.createElement('button');b.textContent=label;b.onclick=()=>run(action);li.append(b)}
+  return li;
+}
+async function load(){
+  el('apps').replaceChildren();
+  el('jobs').replaceChildren(...(await getPage()).map(j=>{
+    const text=`${j.title}, ${j.location} (${j.employer}): ${j.description}`;
+    if(role==='CANDIDATE') return item(text,'Apply',async()=>{await api(`/candidate/jobs/${j.id}/apply`,'POST');el('msg').textContent='Application sent'});
+    if(role==='EMPLOYER'){const li=item(text,'View applicants',()=>applicants(j.id));
+      li.append(item('','Close job',async()=>{await api('/employer/jobs/'+j.id,'DELETE');await load()}));return li}
+    return item(text);
+  }));
+}
+async function getPage(){
+  const d=await api('/jobs?page='+page+'&q='+encodeURIComponent(el('q').value));
+  el('pageNo').textContent=d.totalPages?`Page ${d.page+1} of ${d.totalPages}`:'No jobs found';
+  el('prev').disabled=page===0; el('next').disabled=page+1>=d.totalPages;
+  return d.jobs;
+}
+async function applicants(id){
+  const list=await api(`/employer/jobs/${id}/applications`);
+  el('msg').textContent=list.length?'':'No applicants yet';
+  el('apps').replaceChildren(...list.map(a=>item(`${a.candidate} (${a.email}): ${a.status}`,'Shortlist',
+    async()=>{await setStatus(a.id,'SHORTLISTED',id)})));
+  el('apps').querySelectorAll('li').forEach((li,i)=>li.append(item('','Reject',()=>setStatus(list[i].id,'REJECTED',id))));
+}
+async function setStatus(id,status,job){await api(`/employer/applications/${id}?status=${status}`,'PATCH');await applicants(job)}
+async function mine(){el('apps').replaceChildren(...(await api('/candidate/applications')).map(a=>
+  item(`${a.job}: ${a.status}`,a.status==='APPLIED'?'Withdraw':null,async()=>{await api('/candidate/applications/'+a.id,'DELETE');await mine()})))}
+async function post(){await api('/employer/jobs','POST',fields('title','location','description'));await load()}
+run(load);
+</script></body></html>
